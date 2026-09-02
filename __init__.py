@@ -40,6 +40,8 @@ TOKEN_RE = re.compile(
 # State for tracking changes
 _suspended_snapshot: set[int] = set()
 _snapshot_loaded = False
+_syncing = False
+_browser = None
 
 def _set_event_tag(note, prefix: str, date_str: str) -> None:
     note.tags = [t for t in note.tags if not t.startswith(f"{prefix}::")]
@@ -52,6 +54,14 @@ def _get_event_date(note, prefix: str) -> str:
             return tag[len(target):]
     return ""
 
+
+def _update_browser_note(note_id: int, prefix: str, date_str: str) -> None:
+    editor = getattr(_browser, "editor", None)
+    note = getattr(editor, "note", None)
+    if note and note.id == note_id:
+        _set_event_tag(note, prefix, date_str)
+
+
 def _stamp_notes(card_ids: list[int], prefix: str, date_str: str) -> None:
     seen_notes: set[int] = set()
     for cid in card_ids:
@@ -63,6 +73,7 @@ def _stamp_notes(card_ids: list[int], prefix: str, date_str: str) -> None:
             note = card.note()
             _set_event_tag(note, prefix, date_str)
             mw.col.update_note(note)
+            _update_browser_note(note.id, prefix, date_str)
         except Exception as e:
             print(f"SuspensionTracker error: {e}")
 
@@ -79,8 +90,23 @@ def _load_snapshot() -> None:
     _suspended_snapshot = _fetch_suspended_ids()
     _snapshot_loaded = True
 
+
+def _on_sync_will_start() -> None:
+    global _syncing
+    _syncing = True
+
+
+def _on_sync_did_finish() -> None:
+    global _syncing
+    _load_snapshot()
+    _syncing = False
+
+
 def _on_operation_did_execute(changes, handler=None) -> None:
     global _suspended_snapshot, _snapshot_loaded
+
+    if _syncing:
+        return
 
     if not _snapshot_loaded:
         _load_snapshot()
@@ -225,6 +251,9 @@ def _open_tracker_dialog(browser) -> None:
                 browser.onSearchActivated()
 
 def _on_browser_menus_did_init(browser) -> None:
+    global _browser
+    _browser = browser
+
     # menu action
     action = QAction("Search Suspensions by Date...", browser)
     action.triggered.connect(lambda _, b=browser: _open_tracker_dialog(b))
@@ -238,6 +267,8 @@ def _on_browser_menus_did_init(browser) -> None:
 
 # Hooks
 gui_hooks.profile_did_open.append(_load_snapshot)
+gui_hooks.sync_will_start.append(_on_sync_will_start)
+gui_hooks.sync_did_finish.append(_on_sync_did_finish)
 gui_hooks.operation_did_execute.append(_on_operation_did_execute)
 gui_hooks.browser_will_search.append(_on_browser_will_search)
 gui_hooks.browser_menus_did_init.append(_on_browser_menus_did_init)
